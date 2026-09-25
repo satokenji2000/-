@@ -192,10 +192,30 @@ def build_items(ledger, opening):
     return [i for i in opening + current if i.amount]
 
 
+def apply_amounts(rows, specs):
+    """--amount で渡された「科目コード:摘要=金額」を、その科目の行に入れる。
+
+    未払法人税等(2125)・未払消費税等(2136) のように元帳を持っていない科目を、
+    勘定科目残高一覧表の金額から手で埋めるための入口。
+    """
+    for spec in specs:
+        try:
+            target, amount = spec.rsplit("=", 1)
+            code, summary = target.split(":", 1)
+            amount = int(amount.replace(",", ""))
+        except ValueError:
+            sys.exit(f"--amount の書き方が違う: {spec}  例) 2125:均等割確定分=70000")
+        row = next((r for r in rows[1:] if is_detail(r) and r[C_ACCOUNT].strip() == code
+                    and r[C_SUMMARY] == summary), None)
+        if row is None:
+            sys.exit(f"科目{code}に摘要「{summary}」の行が無い")
+        row[C_AMOUNT] = fmt_amount(amount)
+
+
 def apply_to_master(rows, items):
     """相手先マスタの金額を当期の値に置き換え、無い相手先は行を足す。"""
-    # 当期の値を入れ直すので、いったん全科目の金額を落とす。未払法人税等(2125)・
-    # 未払消費税等(2136)は元帳が無く当期の額を出せないため、0 のまま残す。
+    # 当期の値を入れ直すので、いったん全科目の金額を落とす。元帳を渡していない
+    # 科目（未払法人税等・未払消費税等など）は --amount で個別に入れる。
     for row in rows[1:]:
         if is_detail(row):
             row[C_AMOUNT] = "0"
@@ -269,6 +289,9 @@ def main():
     parser.add_argument("--ledger", required=True, type=Path, help="当期の未払金元帳(Shift-JIS,タブ区切り)")
     parser.add_argument("--prev", required=True, type=Path, help="前期の内訳書CSV(Shift-JIS)")
     parser.add_argument("--out", required=True, type=Path, help="出力する内訳書CSV(Shift-JIS)")
+    parser.add_argument("--amount", action="append", default=[], metavar="科目:摘要=金額",
+                        help="元帳を渡していない科目の金額を直接入れる（複数可）。"
+                             "例) --amount 2125:均等割確定分=70000")
     args = parser.parse_args()
 
     ledger = read_ledger(args.ledger)
@@ -287,6 +310,7 @@ def main():
         sys.exit(f"内訳の合計{total:,}が元帳の期末残高{closing_ledger:,}と合わない")
 
     added = apply_to_master(rows, items)
+    apply_amounts(rows, args.amount)
     subtotal, grand = update_totals(rows)
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
@@ -315,8 +339,10 @@ def main():
     for code in sorted(subtotal):
         print(f"  {code}: {subtotal[code]:>11,}")
     print(f"  合計 : {grand:>11,}")
-    print("\n※ 未払法人税等(2125)・未払消費税等(2136)は元帳を渡していないため 0 のまま。"
-          "\n   当期の額はそれぞれの元帳から別途入れること。")
+    blank = [c for c, v in subtotal.items() if not v and c != "2112"]
+    if blank:
+        print(f"\n※ 科目 {'・'.join(sorted(blank))} は 0 のまま。"
+              "元帳か残高一覧表の額を --amount で入れること。")
     print(f"\n書き出し: {args.out}")
 
 
